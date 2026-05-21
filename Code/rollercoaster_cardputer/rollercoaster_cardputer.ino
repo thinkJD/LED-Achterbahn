@@ -7,7 +7,7 @@
 //              '/' '.'  -> Delta +1     (rechts / hoch)
 //              ENTER    -> Bestaetigen
 //              Halten ab 400 ms -> Auto-Repeat, beschleunigt
-//   LED-Pin: GPIO 1 (HY2.0-Grove G1, externe 5V-Versorgung empfohlen)
+//   LED-Pin: GPIO 4 (Cardputer-Pad G4, externe 5V-Versorgung empfohlen)
 //
 // Die Berechnungs- und Speicherlogik ist identisch zum Original.
 
@@ -18,7 +18,7 @@
 
 #define LEDCFG_FILE   "/ledcfg.bin"
 #define SETTINGS_FILE "/settings.bin"
-#define LED_PIN       1
+#define LED_PIN       4
 
 struct point2D {
   float x;

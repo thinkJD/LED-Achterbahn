@@ -7,13 +7,13 @@ Cardputer** (ESP32-S3, ST7789 240×135, integrierte Mini-Tastatur).
 
 | Funktion       | Pin am Cardputer        | Hinweis                                 |
 |----------------|-------------------------|-----------------------------------------|
-| NeoPixel-Daten | **GPIO 1** (HY2.0 „G1") | Externe 5 V-Versorgung verwenden        |
+| NeoPixel-Daten | **GPIO 4** (Cardputer „G4") | Externe 5 V-Versorgung verwenden     |
 | 5 V LED-Strip  | externes Netzteil       | Cardputer-USB liefert nicht genug Strom |
 | GND            | gemeinsam mit Cardputer | zwingend erforderlich                   |
 
 > WS2812-Strips arbeiten in der Praxis auch mit 3,3 V-Datenpegel. Bei langen
 > Strecken oder Aussetzern hilft ein Pegelwandler (z. B. 74HCT125) zwischen
-> GPIO 1 und Daten-Pin des Streifens.
+> GPIO 4 und Daten-Pin des Streifens.
 
 ## Bedienung
 
