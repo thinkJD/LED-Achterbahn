@@ -176,6 +176,18 @@ uint16_t startLedPos = 0;
 unsigned long lastTime = 0;
 int      currentSegment = 0;
 
+// Bahnhof / Station-Modus
+enum CartState { CART_NORMAL, CART_BRAKING, CART_STOPPED, CART_LIFTING };
+CartState cartState           = CART_NORMAL;
+unsigned long stoppedSince    = 0;
+bool          hasBahnhof      = false;
+float         bahnhofTrackPos = 0.0f;
+float         brakeStartPos   = 0.0f;
+const float   STATION_WAIT_S  = 3.0f;
+const float   LIFT_VELOCITY   = 4.0f;   // LEDs / sec
+const float   START_VELOCITY  = 0.5f;
+const float   MIN_VELOCITY    = 0.1f;
+
 
 // Forward Declarations
 void renderUI();
@@ -446,7 +458,7 @@ void loop() {
     case ST_NODE_TYPE: {
       int delta = popDelta();
       if (delta) {
-        menuSelection      = constrain(menuSelection + delta, 1, 2);
+        menuSelection      = constrain(menuSelection + delta, 1, 3);
         currentNode.type   = menuSelection;
         dirty = true;
       }
@@ -458,7 +470,7 @@ void loop() {
         } else {
           Serial.println("Max Nodes erreicht!");
         }
-        bool isEnd  = (currentNode.type == 2);
+        bool isEnd  = (currentNode.type == 2 || currentNode.type == 3);
         currentNode = {};
         currentLED  = nodes[nodeCount - 1].pos;
         uiState     = isEnd ? ST_NODE_END : ST_NODE_POS;
@@ -493,6 +505,21 @@ void loop() {
 
       segmentCalculations();
       printSegments();
+
+      // Bahnhof-Positionen im Track-Distanz-Raum berechnen
+      hasBahnhof = (nodes[nodeCount - 1].type == 3);
+      if (hasBahnhof) {
+        int bahnhofBezIdx = (nodeCount - 1) * (intSteps - 1);
+        bahnhofTrackPos   = (bahnhofBezIdx > 0)
+                            ? segments[bahnhofBezIdx - 1].distance
+                            : 0.0f;
+        int brakeBezIdx   = (nodeCount - 2) * (intSteps - 1);
+        brakeStartPos     = (brakeBezIdx > 0)
+                            ? segments[brakeBezIdx - 1].distance
+                            : 0.0f;
+        Serial.print("Bahnhof @ "); Serial.print(bahnhofTrackPos);
+        Serial.print("  Brake start @ "); Serial.println(brakeStartPos);
+      }
 
       savePlayData();
       Serial.println("Neustart...");
@@ -641,10 +668,12 @@ void drawNodeType() {
   d.setTextColor(TFT_WHITE);
   d.setCursor(0, 0);
   d.println("Art des Punktes:");
-  d.setCursor(0, 50);
+  d.setCursor(0, 35);
   d.println(menuSelection == 1 ? "> Scheitelpunkt" : "  Scheitelpunkt");
-  d.setCursor(0, 80);
+  d.setCursor(0, 65);
   d.println(menuSelection == 2 ? "> Endpunkt"      : "  Endpunkt");
+  d.setCursor(0, 95);
+  d.println(menuSelection == 3 ? "> Bahnhof"       : "  Bahnhof");
   drawSetupLeds();
 }
 
@@ -671,8 +700,8 @@ void drawSetupLeds() {
     switch (nodes[i].type) {
       case 0: r = 80;  g = 80; b = 80;  break;  // Startpunkt: weiss
       case 1: r = 100; g = 0;  b = 100; break;  // Scheitelpunkt: pink
-      case 2: r = 100; g = 65; b = 0;   break;  // Tunnel/Endpunkt: orange
-      case 3: r = 100; g = 0;  b = 0;   break;
+      case 2: r = 100; g = 65; b = 0;   break;  // Endpunkt: orange
+      case 3: r = 100; g = 100; b = 0;  break;  // Bahnhof: gelb
     }
     strip.setPixelColor(nodes[i].pos, strip.Color(r, g, b));
   }
@@ -863,15 +892,20 @@ void savePlayData() {
     Serial.println("Fehler: Datei konnte nicht geoeffnet werden!");
     return;
   }
-  f.write((uint8_t*)&ledCount,    sizeof(ledCount));
-  f.write((uint8_t*)&startLedPos, sizeof(startLedPos));
-  f.write((uint8_t*)segments,     sizeof(SegmentData) * segmentCount);
+  f.write((const uint8_t*)"ACH2",          4);
+  f.write((uint8_t*)&ledCount,             sizeof(ledCount));
+  f.write((uint8_t*)&startLedPos,          sizeof(startLedPos));
+  uint8_t hasBahnhofByte = hasBahnhof ? 1 : 0;
+  f.write(&hasBahnhofByte,                 1);
+  f.write((uint8_t*)&bahnhofTrackPos,      sizeof(bahnhofTrackPos));
+  f.write((uint8_t*)&brakeStartPos,        sizeof(brakeStartPos));
+  f.write((uint8_t*)segments, sizeof(SegmentData) * segmentCount);
   f.close();
 
   Serial.print("Daten gespeichert: ");
   Serial.print(segmentCount); Serial.print(" Segmente, ");
-  Serial.print(4 + sizeof(SegmentData) * segmentCount);
-  Serial.println(" Bytes");
+  Serial.print(hasBahnhof ? "mit" : "ohne");
+  Serial.println(" Bahnhof");
 }
 
 void saveSettings() {
@@ -907,12 +941,33 @@ bool loadPlayData() {
   if (!f) return false;
 
   size_t fileSize = f.size();
-  if (fileSize < 4) { f.close(); return false; }
+  if (fileSize < 8) { f.close(); return false; }
 
-  f.read((uint8_t*)&ledCount,    sizeof(ledCount));
-  f.read((uint8_t*)&startLedPos, sizeof(startLedPos));
+  char magic[4];
+  f.read((uint8_t*)magic, 4);
 
-  segmentCount = (fileSize - 4) / sizeof(SegmentData);
+  size_t headerSize;
+  bool   isV2 = (memcmp(magic, "ACH2", 4) == 0);
+
+  if (isV2) {
+    f.read((uint8_t*)&ledCount,        sizeof(ledCount));
+    f.read((uint8_t*)&startLedPos,     sizeof(startLedPos));
+    uint8_t hasBahnhofByte = 0;
+    f.read(&hasBahnhofByte,            1);
+    hasBahnhof = (hasBahnhofByte != 0);
+    f.read((uint8_t*)&bahnhofTrackPos, sizeof(bahnhofTrackPos));
+    f.read((uint8_t*)&brakeStartPos,   sizeof(brakeStartPos));
+    headerSize = 4 + 2 + 2 + 1 + 4 + 4;
+  } else {
+    // v1: keine Magic, Datei beginnt direkt mit ledCount
+    f.seek(0);
+    f.read((uint8_t*)&ledCount,    sizeof(ledCount));
+    f.read((uint8_t*)&startLedPos, sizeof(startLedPos));
+    hasBahnhof = false;
+    headerSize = 4;
+  }
+
+  segmentCount = (fileSize - headerSize) / sizeof(SegmentData);
   if (segmentCount == 0) { f.close(); return false; }
 
   if (segments != nullptr) delete[] segments;
@@ -925,7 +980,8 @@ bool loadPlayData() {
   Serial.print("Geladen: ");
   Serial.print(segmentCount); Serial.print(" Segmente, ledCount=");
   Serial.print(ledCount);     Serial.print(", startLedPos=");
-  Serial.println(startLedPos);
+  Serial.print(startLedPos);  Serial.print(", ");
+  Serial.println(hasBahnhof ? "mit Bahnhof" : "ohne Bahnhof");
   return true;
 }
 
@@ -947,9 +1003,10 @@ void moveLED() {
   static bool initialized = false;
   if (!initialized) {
     pos            = 0.0f;
-    vel            = 0.5f;
+    vel            = START_VELOCITY;
     lastTime       = millis();
     currentSegment = 0;
+    cartState      = CART_NORMAL;
     initialized    = true;
     Serial.println("Play gestartet!");
   }
@@ -962,16 +1019,68 @@ void moveLED() {
 
   dt *= settings.speedMul;
 
-  currentSegment = findSegment(pos);
-  float acc = segments[currentSegment].acc;
-  vel += acc * dt;
+  float acc = 0.0f;
 
-  const float minVel = 0.1f;
-  if (vel < minVel) vel = minVel;
+  switch (cartState) {
+    case CART_NORMAL: {
+      currentSegment = findSegment(pos);
+      acc = segments[currentSegment].acc;
+      vel += acc * dt;
+      if (vel < MIN_VELOCITY) vel = MIN_VELOCITY;
+      pos += vel * dt;
 
-  pos += vel * dt;
-  if (pos >= ledCount) { pos -= ledCount; vel = 0.5f; }
-  if (pos < 0)           pos += ledCount;
+      if (hasBahnhof && pos >= brakeStartPos && pos < bahnhofTrackPos) {
+        cartState = CART_BRAKING;
+      } else if (pos >= ledCount) {
+        pos -= ledCount;
+        vel  = START_VELOCITY;
+      }
+      break;
+    }
+
+    case CART_BRAKING: {
+      float dist = bahnhofTrackPos - pos;
+      if (dist <= 0.01f) {
+        pos          = bahnhofTrackPos;
+        vel          = 0.0f;
+        cartState    = CART_STOPPED;
+        stoppedSince = now;
+      } else {
+        float decel = (vel * vel) / (2.0f * dist);
+        vel -= decel * dt;
+        if (vel < 0.05f) vel = 0.05f;
+        pos += vel * dt;
+        if (pos >= bahnhofTrackPos) {
+          pos          = bahnhofTrackPos;
+          vel          = 0.0f;
+          cartState    = CART_STOPPED;
+          stoppedSince = now;
+        }
+      }
+      break;
+    }
+
+    case CART_STOPPED: {
+      pos = bahnhofTrackPos;
+      vel = 0.0f;
+      if ((now - stoppedSince) >= (unsigned long)(STATION_WAIT_S * 1000.0f)) {
+        cartState = CART_LIFTING;
+      }
+      break;
+    }
+
+    case CART_LIFTING: {
+      pos += LIFT_VELOCITY * dt;
+      if (pos >= ledCount) {
+        pos -= ledCount;
+        vel       = START_VELOCITY;
+        cartState = CART_NORMAL;
+      }
+      break;
+    }
+  }
+
+  if (pos < 0) pos += ledCount;
 
   for (int i = 0; i < ledCount; i++) {
     strip.setPixelColor(i, strip.Color(0, 0, 13));
@@ -1007,7 +1116,13 @@ void moveLED() {
     Serial.print("pos="); Serial.print(pos, 2);
     Serial.print(" vel="); Serial.print(vel, 2);
     Serial.print(" seg="); Serial.print(currentSegment);
-    Serial.print(" acc="); Serial.println(acc, 2);
+    Serial.print(" state=");
+    switch (cartState) {
+      case CART_NORMAL:  Serial.println("NORMAL");  break;
+      case CART_BRAKING: Serial.println("BRAKING"); break;
+      case CART_STOPPED: Serial.println("STOPPED"); break;
+      case CART_LIFTING: Serial.println("LIFTING"); break;
+    }
     lastDebug = now;
   }
 }
