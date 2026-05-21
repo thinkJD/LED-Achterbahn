@@ -458,7 +458,7 @@ void loop() {
     case ST_NODE_TYPE: {
       int delta = popDelta();
       if (delta) {
-        menuSelection      = constrain(menuSelection + delta, 1, 3);
+        menuSelection      = constrain(menuSelection + delta, 1, 2);
         currentNode.type   = menuSelection;
         dirty = true;
       }
@@ -470,7 +470,7 @@ void loop() {
         } else {
           Serial.println("Max Nodes erreicht!");
         }
-        bool isEnd  = (currentNode.type == 2 || currentNode.type == 3);
+        bool isEnd  = (currentNode.type == 2);
         currentNode = {};
         currentLED  = nodes[nodeCount - 1].pos;
         uiState     = isEnd ? ST_NODE_END : ST_NODE_POS;
@@ -507,7 +507,7 @@ void loop() {
       printSegments();
 
       // Bahnhof-Positionen im Track-Distanz-Raum berechnen
-      hasBahnhof = (nodes[nodeCount - 1].type == 3);
+      hasBahnhof = (nodes[nodeCount - 1].type == 2);
       if (hasBahnhof) {
         int bahnhofBezIdx = (nodeCount - 1) * (intSteps - 1);
         bahnhofTrackPos   = (bahnhofBezIdx > 0)
@@ -668,12 +668,10 @@ void drawNodeType() {
   d.setTextColor(TFT_WHITE);
   d.setCursor(0, 0);
   d.println("Art des Punktes:");
-  d.setCursor(0, 35);
+  d.setCursor(0, 50);
   d.println(menuSelection == 1 ? "> Scheitelpunkt" : "  Scheitelpunkt");
-  d.setCursor(0, 65);
+  d.setCursor(0, 80);
   d.println(menuSelection == 2 ? "> Endpunkt"      : "  Endpunkt");
-  d.setCursor(0, 95);
-  d.println(menuSelection == 3 ? "> Bahnhof"       : "  Bahnhof");
   drawSetupLeds();
 }
 
@@ -700,8 +698,7 @@ void drawSetupLeds() {
     switch (nodes[i].type) {
       case 0: r = 80;  g = 80; b = 80;  break;  // Startpunkt: weiss
       case 1: r = 100; g = 0;  b = 100; break;  // Scheitelpunkt: pink
-      case 2: r = 100; g = 65; b = 0;   break;  // Endpunkt: orange
-      case 3: r = 100; g = 100; b = 0;  break;  // Bahnhof: gelb
+      case 2: r = 100; g = 100; b = 0;  break;  // Endpunkt/Bahnhof: gelb
     }
     strip.setPixelColor(nodes[i].pos, strip.Color(r, g, b));
   }
