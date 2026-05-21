@@ -532,9 +532,10 @@ void loop() {
       hasBahnhof = (nodes[nodeCount - 1].type == 2);
       if (hasBahnhof) {
         int bahnhofBezIdx = (nodeCount - 1) * (intSteps - 1);
-        bahnhofTrackPos   = (bahnhofBezIdx > 0)
+        float rawBahnhof  = (bahnhofBezIdx > 0)
                             ? segments[bahnhofBezIdx - 1].distance
                             : 0.0f;
+        bahnhofTrackPos   = floorf(rawBahnhof);  // auf Integer snappen -> Wagen sitzt visuell mittig auf LED
         int brakeBezIdx   = (nodeCount - 2) * (intSteps - 1);
         brakeStartPos     = (brakeBezIdx > 0)
                             ? segments[brakeBezIdx - 1].distance
@@ -1161,7 +1162,18 @@ void moveLED() {
     strip.setPixelColor(i, strip.Color(0, 0, td));
   }
 
-  // Fuehrende LED mit Crossfade
+  // Bahnhof-Bande: bahnhofLed ist die Stop-LED, Marker verlaeuft 2 LEDs nach hinten.
+  if (hasBahnhof) {
+    uint8_t bd     = settings.bahnhofDim;
+    uint8_t bdHalf = bd / 2;
+    int bahnhofLed = ((int)bahnhofTrackPos + startLedPos) % ledCount;
+    strip.setPixelColor(bahnhofLed,                              strip.Color(bd,     bd,     0));
+    strip.setPixelColor((bahnhofLed + ledCount - 1) % ledCount,  strip.Color(bdHalf, bdHalf, 0));
+    strip.setPixelColor((bahnhofLed + ledCount - 2) % ledCount,  strip.Color(bdHalf, bdHalf, 0));
+  }
+
+  // Wagen ueberzeichnet Bahnhof an seiner Position - so siehst du den Wagen
+  // durchs gelbe Feld kriechen und sauber auf der Stop-LED zur Ruhe kommen.
   uint8_t trn   = settings.trainDim;
   int   ledPos  = ((int)pos + startLedPos) % ledCount;
   float frac    = pos - (int)pos;
@@ -1176,7 +1188,6 @@ void moveLED() {
   if (bCurr > 0) strip.setPixelColor(ledPos,  strip.Color(bCurr, bCurr, bCurr));
   if (bNext > 0) strip.setPixelColor(nextLed, strip.Color(bNext, bNext, bNext));
 
-  // Nachfolgende Wagen: weiss, hinter dem Lead
   if (trn > 0) {
     for (int c = 1; c < settings.cartCount; c++) {
       int trail = ((int)pos - c + startLedPos);
@@ -1184,18 +1195,6 @@ void moveLED() {
       trail %= ledCount;
       strip.setPixelColor(trail, strip.Color(trn, trn, trn));
     }
-  }
-
-  // Bahnhof zuletzt - so bleibt das Gelb auch sichtbar, wenn der Wagen daraufsteht.
-  // bahnhofLed ist die Stop-LED (letzte LED in Fahrtrichtung); Marker verlaeuft
-  // zwei LEDs nach hinten in Anfahrtsrichtung.
-  if (hasBahnhof) {
-    uint8_t bd     = settings.bahnhofDim;
-    uint8_t bdHalf = bd / 2;
-    int bahnhofLed = ((int)bahnhofTrackPos + startLedPos) % ledCount;
-    strip.setPixelColor(bahnhofLed,                              strip.Color(bd,     bd,     0));
-    strip.setPixelColor((bahnhofLed + ledCount - 1) % ledCount,  strip.Color(bdHalf, bdHalf, 0));
-    strip.setPixelColor((bahnhofLed + ledCount - 2) % ledCount,  strip.Color(bdHalf, bdHalf, 0));
   }
 
   strip.setBrightness(settings.brightness);
