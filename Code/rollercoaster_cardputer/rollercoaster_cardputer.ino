@@ -1056,11 +1056,18 @@ int findSegment(float position) {
 void moveLED() {
   static bool initialized = false;
   if (!initialized) {
-    pos            = 0.0f;
-    vel            = START_VELOCITY;
+    if (hasBahnhof) {
+      pos          = bahnhofTrackPos;
+      vel          = 0.0f;
+      cartState    = CART_STOPPED;
+      stoppedSince = millis();
+    } else {
+      pos          = 0.0f;
+      vel          = START_VELOCITY;
+      cartState    = CART_NORMAL;
+    }
     lastTime       = millis();
     currentSegment = 0;
-    cartState      = CART_NORMAL;
     initialized    = true;
     Serial.println("Play gestartet!");
   }
@@ -1141,16 +1148,6 @@ void moveLED() {
     strip.setPixelColor(i, strip.Color(0, 0, td));
   }
 
-  // Bahnhof als gelbe Bande markieren (Center hell, Nachbarn halb)
-  if (hasBahnhof) {
-    uint8_t bd     = settings.bahnhofDim;
-    uint8_t bdHalf = bd / 2;
-    int bahnhofLed = ((int)bahnhofTrackPos + startLedPos) % ledCount;
-    strip.setPixelColor(bahnhofLed,                              strip.Color(bd,     bd,     0));
-    strip.setPixelColor((bahnhofLed + ledCount - 1) % ledCount,  strip.Color(bdHalf, bdHalf, 0));
-    strip.setPixelColor((bahnhofLed + 1) % ledCount,             strip.Color(bdHalf, bdHalf, 0));
-  }
-
   // Fuehrende LED mit Crossfade
   uint8_t trn   = settings.trainDim;
   int   ledPos  = ((int)pos + startLedPos) % ledCount;
@@ -1174,6 +1171,16 @@ void moveLED() {
       trail %= ledCount;
       strip.setPixelColor(trail, strip.Color(trn, trn, trn));
     }
+  }
+
+  // Bahnhof zuletzt - so bleibt das Gelb auch sichtbar, wenn der Wagen daraufsteht.
+  if (hasBahnhof) {
+    uint8_t bd     = settings.bahnhofDim;
+    uint8_t bdHalf = bd / 2;
+    int bahnhofLed = ((int)bahnhofTrackPos + startLedPos) % ledCount;
+    strip.setPixelColor(bahnhofLed,                              strip.Color(bd,     bd,     0));
+    strip.setPixelColor((bahnhofLed + ledCount - 1) % ledCount,  strip.Color(bdHalf, bdHalf, 0));
+    strip.setPixelColor((bahnhofLed + 1) % ledCount,             strip.Color(bdHalf, bdHalf, 0));
   }
 
   strip.setBrightness(settings.brightness);
