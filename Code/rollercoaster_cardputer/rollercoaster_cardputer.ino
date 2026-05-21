@@ -184,7 +184,7 @@ bool          hasBahnhof      = false;
 float         bahnhofTrackPos = 0.0f;
 float         brakeStartPos   = 0.0f;
 const float   STATION_WAIT_S  = 3.0f;
-const float   LIFT_VELOCITY   = 4.0f;   // LEDs / sec
+const float   LIFT_VELOCITY   = 1.5f;   // LEDs / sec
 const float   START_VELOCITY  = 0.5f;
 const float   MIN_VELOCITY    = 0.1f;
 
@@ -1081,6 +1081,14 @@ void moveLED() {
 
   for (int i = 0; i < ledCount; i++) {
     strip.setPixelColor(i, strip.Color(0, 0, 13));
+  }
+
+  // Bahnhof als gelbe Bande markieren (drei LEDs)
+  if (hasBahnhof) {
+    int bahnhofLed = ((int)bahnhofTrackPos + startLedPos) % ledCount;
+    strip.setPixelColor(bahnhofLed, strip.Color(30, 30, 0));
+    strip.setPixelColor((bahnhofLed + ledCount - 1) % ledCount, strip.Color(15, 15, 0));
+    strip.setPixelColor((bahnhofLed + 1) % ledCount,            strip.Color(15, 15, 0));
   }
 
   // Fuehrende LED mit Crossfade
