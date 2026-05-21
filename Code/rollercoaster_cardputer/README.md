@@ -45,11 +45,32 @@ Arduino IDE oder PlatformIO mit Arduino-Framework:
 
 LittleFS wird beim ersten Start automatisch formatiert (`begin(true)`).
 
+## Einstellungen (3. Menüpunkt)
+
+Helligkeit, Wagen-Anzahl und Geschwindigkeit stehen unter
+**EINSTELLUNGEN**. Werte landen in `/settings.bin` – die Strecke bleibt
+beim Speichern erhalten.
+
+| Taste     | Funktion                                  |
+|-----------|-------------------------------------------|
+| `;` / `.` | Zeile wählen                              |
+| `,` / `/` | Wert ändern (mit Auto-Repeat)             |
+| `ENTER`   | Speichern und zurück ins Menü             |
+
+Wertebereiche:
+
+* **Helligkeit:** 5 – 255 in 5er-Schritten
+* **Wagen:** 1 – 10 (LEDs am Lead, nach hinten gebündelt)
+* **Speed:** 0.25 – 3.0 × (skaliert `dt` der Physik)
+
 ## Unterschiede zur Original-Firmware
 
 * Display 240×135 farbig statt 128×64 monochrom – Textgröße 2 ist Default.
 * Kein Encoder mehr: die Tastatur liefert direkt `delta`/`enter`-Events
   pro Loop-Tick (kein RotaryEncoder-Shim, kein SH1106-Adapter).
+* Tastatur als 2-Achsen-Eingabe: `,` / `/` horizontal, `;` / `.` vertikal.
+  Einstellungs-Menü nutzt beide Achsen, andere Zustände werten beide
+  Achsen als kombiniertes Delta.
 * Hinweistexte verweisen auf „Pfeiltasten" und „ENTER" statt Drehencoder.
 * Setup-Längenmodus nutzt direkt das Auto-Repeat der Tastatur – das
   zusätzliche `lengthSpeed`-Beschleunigungs-Polynom entfällt.

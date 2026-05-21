@@ -16,8 +16,9 @@
 #include <Adafruit_NeoPixel.h>
 #include <LittleFS.h>
 
-#define LEDCFG_FILE "/ledcfg.bin"
-#define LED_PIN     1
+#define LEDCFG_FILE   "/ledcfg.bin"
+#define SETTINGS_FILE "/settings.bin"
+#define LED_PIN       1
 
 struct point2D {
   float x;
@@ -27,6 +28,7 @@ struct point2D {
 enum UI_STATE {
   ST_MENU,
   ST_PLAY,
+  ST_SETTINGS,
   ST_SETUP_WARNING,
   ST_SETUP_LENGTH,
   ST_NODE_START,
@@ -38,54 +40,47 @@ enum UI_STATE {
 
 UI_STATE uiState       = ST_MENU;
 int      menuSelection = 0;
+int      settingsRow   = 0;     // 0=brightness, 1=carts, 2=speed
 bool     dirty         = true;
+
+struct Settings {
+  uint8_t brightness;   // 5..255
+  uint8_t cartCount;    // 1..10
+  float   speedMul;     // 0.25..3.0
+};
+Settings settings = { 80, 1, 1.0f };
 
 
 /////////////////////////////////////////////////////
 // E I N G A B E   ( T A S T A T U R )             //
 /////////////////////////////////////////////////////
 
-// Per-Frame-Events: Auto-Repeat beim Halten von Pfeiltasten,
+// Per-Frame-Events: Auto-Repeat beim Halten der Pfeiltasten;
+// horizontale ('/' ',') und vertikale (';' '.') Achse getrennt verfuegbar.
 // ENTER liefert eine Flanke pro Druck.
-int  holdDir        = 0;
-unsigned long holdSince    = 0;
-unsigned long holdLastTick = 0;
-long pendingDelta   = 0;
-bool enterDown      = false;
-bool enterPending   = false;
+struct AxisHold {
+  int           dir       = 0;
+  unsigned long since     = 0;
+  unsigned long lastTick  = 0;
+  long          pending   = 0;
+};
+AxisHold holdH;   // ',' = -1   '/' = +1
+AxisHold holdV;   // ';' = -1   '.' = +1
+bool enterDown    = false;
+bool enterPending = false;
 
-void pollInput() {
-  M5Cardputer.update();
-  auto& kb = M5Cardputer.Keyboard;
+static void updateAxis(AxisHold& h, int dir, unsigned long now) {
+  if (dir == 0) { h.dir = 0; return; }
 
-  int  dir      = 0;
-  bool enterNow = false;
-
-  if (kb.isPressed()) {
-    auto state = kb.keysState();
-    for (char c : state.word) {
-      if      (c == ',' || c == ';') dir = -1;
-      else if (c == '/' || c == '.') dir = +1;
-    }
-    enterNow = state.enter;
-  }
-
-  if (enterNow && !enterDown) enterPending = true;
-  enterDown = enterNow;
-
-  unsigned long now = millis();
-
-  if (dir == 0) { holdDir = 0; return; }
-
-  if (dir != holdDir) {
-    holdDir       = dir;
-    holdSince     = now;
-    holdLastTick  = now;
-    pendingDelta += dir;
+  if (dir != h.dir) {
+    h.dir      = dir;
+    h.since    = now;
+    h.lastTick = now;
+    h.pending += dir;
     return;
   }
 
-  unsigned long held = now - holdSince;
+  unsigned long held = now - h.since;
   if (held < 400) return;
 
   long          step;
@@ -94,14 +89,44 @@ void pollInput() {
   else if (held > 1000) { step = 2; interval = 60;  }
   else                  { step = 1; interval = 100; }
 
-  if (now - holdLastTick >= interval) {
-    holdLastTick  = now;
-    pendingDelta += dir * step;
+  if (now - h.lastTick >= interval) {
+    h.lastTick = now;
+    h.pending += dir * step;
   }
 }
 
-int  popDelta() { int  d = pendingDelta; pendingDelta = 0;     return d; }
-bool popEnter() { bool e = enterPending; enterPending = false; return e; }
+void pollInput() {
+  M5Cardputer.update();
+  auto& kb = M5Cardputer.Keyboard;
+
+  int  dirH     = 0;
+  int  dirV     = 0;
+  bool enterNow = false;
+
+  if (kb.isPressed()) {
+    auto state = kb.keysState();
+    for (char c : state.word) {
+      if      (c == ',') dirH = -1;
+      else if (c == '/') dirH = +1;
+      else if (c == ';') dirV = -1;
+      else if (c == '.') dirV = +1;
+    }
+    enterNow = state.enter;
+  }
+
+  if (enterNow && !enterDown) enterPending = true;
+  enterDown = enterNow;
+
+  unsigned long now = millis();
+  updateAxis(holdH, dirH, now);
+  updateAxis(holdV, dirV, now);
+}
+
+int  popDelta()  { int d = holdH.pending + holdV.pending;
+                   holdH.pending = 0; holdV.pending = 0; return d; }
+int  popDeltaH() { int d = holdH.pending; holdH.pending = 0; return d; }
+int  popDeltaV() { int d = holdV.pending; holdV.pending = 0; return d; }
+bool popEnter()  { bool e = enterPending; enterPending = false; return e; }
 
 
 /////////////////////////////////////////////////////////
@@ -151,12 +176,11 @@ uint16_t startLedPos = 0;
 unsigned long lastTime = 0;
 int      currentSegment = 0;
 
-uint8_t playBrightness = 80;
-
 
 // Forward Declarations
 void renderUI();
 void drawMainMenu();
+void drawSettings();
 void drawSetupWarning();
 void drawSetupLength();
 void drawNodeStart();
@@ -175,6 +199,8 @@ void printSegments();
 
 bool loadPlayData();
 void savePlayData();
+bool loadSettings();
+void saveSettings();
 void moveLED();
 
 
@@ -205,6 +231,9 @@ void setup() {
   if (loadPlayData()) Serial.println("Play-Daten aus Flash geladen.");
   else                Serial.println("Keine gespeicherten Daten gefunden.");
 
+  if (loadSettings()) Serial.println("Einstellungen aus Flash geladen.");
+  else                Serial.println("Default-Einstellungen aktiv.");
+
   Serial.println("System bereit. Modus: MENU");
 }
 
@@ -216,14 +245,14 @@ void setup() {
 void loop() {
   pollInput();
 
-  int  delta = popDelta();
   bool enter = popEnter();
 
   switch (uiState) {
 
-    case ST_MENU:
+    case ST_MENU: {
+      int delta = popDelta();
       if (delta) {
-        menuSelection = constrain(menuSelection + delta, 0, 1);
+        menuSelection = constrain(menuSelection + delta, 0, 2);
         dirty = true;
       }
       if (enter) {
@@ -238,15 +267,19 @@ void loop() {
             M5Cardputer.Display.println("Setup ausfuehren.");
             delay(2000);
           }
-        } else {
+        } else if (menuSelection == 1) {
           uiState = ST_SETUP_WARNING;
+        } else {
+          uiState     = ST_SETTINGS;
+          settingsRow = 0;
         }
         dirty = true;
       }
       break;
+    }
 
-    case ST_PLAY:
-      if (delta) playBrightness = constrain((int)playBrightness + delta * 10, 5, 255);
+    case ST_PLAY: {
+      popDelta();  // Eingabe ignorieren waehrend Play
       moveLED();
       if (enter) {
         strip.clear();
@@ -256,8 +289,44 @@ void loop() {
         dirty         = true;
       }
       break;
+    }
 
-    case ST_SETUP_WARNING:
+    case ST_SETTINGS: {
+      int dV = popDeltaV();
+      int dH = popDeltaH();
+      if (dV) {
+        settingsRow = constrain(settingsRow + dV, 0, 2);
+        dirty = true;
+      }
+      if (dH) {
+        switch (settingsRow) {
+          case 0:
+            settings.brightness =
+              constrain((int)settings.brightness + dH * 5, 5, 255);
+            strip.setBrightness(settings.brightness);
+            break;
+          case 1:
+            settings.cartCount =
+              constrain((int)settings.cartCount + dH, 1, 10);
+            break;
+          case 2:
+            settings.speedMul =
+              constrain(settings.speedMul + dH * 0.1f, 0.25f, 3.0f);
+            break;
+        }
+        dirty = true;
+      }
+      if (enter) {
+        saveSettings();
+        uiState       = ST_MENU;
+        menuSelection = 2;
+        dirty         = true;
+      }
+      break;
+    }
+
+    case ST_SETUP_WARNING: {
+      int delta = popDelta();
       if (delta) {
         menuSelection = constrain(menuSelection + delta, 0, 1);
         dirty = true;
@@ -282,8 +351,10 @@ void loop() {
         dirty         = true;
       }
       break;
+    }
 
-    case ST_SETUP_LENGTH:
+    case ST_SETUP_LENGTH: {
+      int delta = popDelta();
       if (delta) {
         long next = (long)currentLED + delta;
         if (next < 0)            next = 0;
@@ -310,8 +381,10 @@ void loop() {
         dirty      = true;
       }
       break;
+    }
 
-    case ST_NODE_START:
+    case ST_NODE_START: {
+      int delta = popDelta();
       if (delta) {
         long next = (long)currentLED + delta;
         while (next < 0)               next += ledCount;
@@ -326,8 +399,10 @@ void loop() {
         dirty   = true;
       }
       break;
+    }
 
-    case ST_NODE_POS:
+    case ST_NODE_POS: {
+      int delta = popDelta();
       if (delta) {
         long next = (long)currentLED + delta;
         while (next < 0)               next += ledCount;
@@ -342,8 +417,10 @@ void loop() {
         dirty   = true;
       }
       break;
+    }
 
-    case ST_NODE_HEIGHT:
+    case ST_NODE_HEIGHT: {
+      int delta = popDelta();
       if (delta) {
         long next = (long)currentNode.height + delta;
         if (next < 0) next = 0;
@@ -364,8 +441,10 @@ void loop() {
         dirty = true;
       }
       break;
+    }
 
-    case ST_NODE_TYPE:
+    case ST_NODE_TYPE: {
+      int delta = popDelta();
       if (delta) {
         menuSelection      = constrain(menuSelection + delta, 1, 2);
         currentNode.type   = menuSelection;
@@ -386,6 +465,7 @@ void loop() {
         dirty       = true;
       }
       break;
+    }
 
     case ST_NODE_END:
       M5Cardputer.Display.fillScreen(TFT_BLACK);
@@ -436,6 +516,7 @@ void renderUI() {
   switch (uiState) {
     case ST_MENU:          drawMainMenu();    break;
     case ST_PLAY:          drawRunning();     break;
+    case ST_SETTINGS:      drawSettings();    break;
     case ST_SETUP_WARNING: drawSetupWarning();break;
     case ST_SETUP_LENGTH:  drawSetupLength(); break;
     case ST_NODE_START:    drawNodeStart();   break;
@@ -451,10 +532,37 @@ void drawMainMenu() {
   d.fillScreen(TFT_BLACK);
   d.setTextSize(2);
   d.setTextColor(TFT_WHITE);
-  d.setCursor(0, 30);
+  d.setCursor(0, 15);
   d.println(menuSelection == 0 ? "> ABSPIELEN"     : "  ABSPIELEN");
-  d.setCursor(0, 70);
+  d.setCursor(0, 55);
   d.println(menuSelection == 1 ? "> KONFIGURIEREN" : "  KONFIGURIEREN");
+  d.setCursor(0, 95);
+  d.println(menuSelection == 2 ? "> EINSTELLUNGEN" : "  EINSTELLUNGEN");
+}
+
+void drawSettings() {
+  auto& d = M5Cardputer.Display;
+  d.fillScreen(TFT_BLACK);
+  d.setTextSize(2);
+  d.setTextColor(TFT_WHITE);
+  d.setCursor(0, 0);
+  d.println("EINSTELLUNGEN");
+
+  d.setCursor(0, 30);
+  d.print(settingsRow == 0 ? "> Hell:  " : "  Hell:  ");
+  d.println(settings.brightness);
+
+  d.setCursor(0, 60);
+  d.print(settingsRow == 1 ? "> Wagen: " : "  Wagen: ");
+  d.println(settings.cartCount);
+
+  d.setCursor(0, 90);
+  d.print(settingsRow == 2 ? "> Speed: " : "  Speed: ");
+  d.println(settings.speedMul, 1);
+
+  d.setTextSize(1);
+  d.setCursor(0, 122);
+  d.print(";/. = Zeile  ,// = Wert  ENTER = OK");
 }
 
 void drawSetupWarning() {
@@ -766,6 +874,32 @@ void savePlayData() {
   Serial.println(" Bytes");
 }
 
+void saveSettings() {
+  File f = LittleFS.open(SETTINGS_FILE, "w");
+  if (!f) {
+    Serial.println("Fehler: Settings konnten nicht geoeffnet werden!");
+    return;
+  }
+  f.write((uint8_t*)&settings, sizeof(Settings));
+  f.close();
+  Serial.println("Einstellungen gespeichert.");
+}
+
+bool loadSettings() {
+  if (!LittleFS.exists(SETTINGS_FILE)) return false;
+  File f = LittleFS.open(SETTINGS_FILE, "r");
+  if (!f) return false;
+  if (f.size() < sizeof(Settings)) { f.close(); return false; }
+  f.read((uint8_t*)&settings, sizeof(Settings));
+  f.close();
+  if (settings.brightness < 5)   settings.brightness = 5;
+  if (settings.cartCount  < 1)   settings.cartCount  = 1;
+  if (settings.cartCount  > 10)  settings.cartCount  = 10;
+  if (settings.speedMul   < 0.25f) settings.speedMul = 0.25f;
+  if (settings.speedMul   > 3.0f)  settings.speedMul = 3.0f;
+  return true;
+}
+
 bool loadPlayData() {
   if (!LittleFS.exists(LEDCFG_FILE)) return false;
 
@@ -826,6 +960,8 @@ void moveLED() {
   if (dt <= 0.001f) return;
   lastTime = now;
 
+  dt *= settings.speedMul;
+
   currentSegment = findSegment(pos);
   float acc = segments[currentSegment].acc;
   vel += acc * dt;
@@ -841,6 +977,7 @@ void moveLED() {
     strip.setPixelColor(i, strip.Color(0, 0, 13));
   }
 
+  // Fuehrende LED mit Crossfade
   int   ledPos  = ((int)pos + startLedPos) % ledCount;
   float frac    = pos - (int)pos;
   int   nextLed = (ledPos + 1) % ledCount;
@@ -854,7 +991,15 @@ void moveLED() {
   strip.setPixelColor(ledPos,  strip.Color(bCurr, bCurr, bCurr));
   strip.setPixelColor(nextLed, strip.Color(bNext, bNext, bNext));
 
-  strip.setBrightness(playBrightness);
+  // Nachfolgende Wagen: voll weiss, hinter dem Lead
+  for (int c = 1; c < settings.cartCount; c++) {
+    int trail = ((int)pos - c + startLedPos);
+    while (trail < 0) trail += ledCount;
+    trail %= ledCount;
+    strip.setPixelColor(trail, strip.Color(255, 255, 255));
+  }
+
+  strip.setBrightness(settings.brightness);
   strip.show();
 
   static unsigned long lastDebug = 0;
