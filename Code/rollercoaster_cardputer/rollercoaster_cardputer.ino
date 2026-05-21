@@ -671,7 +671,7 @@ void drawNodeType() {
   d.setCursor(0, 50);
   d.println(menuSelection == 1 ? "> Scheitelpunkt" : "  Scheitelpunkt");
   d.setCursor(0, 80);
-  d.println(menuSelection == 2 ? "> Endpunkt"      : "  Endpunkt");
+  d.println(menuSelection == 2 ? "> Bahnhof"       : "  Bahnhof");
   drawSetupLeds();
 }
 
@@ -698,7 +698,7 @@ void drawSetupLeds() {
     switch (nodes[i].type) {
       case 0: r = 80;  g = 80; b = 80;  break;  // Startpunkt: weiss
       case 1: r = 100; g = 0;  b = 100; break;  // Scheitelpunkt: pink
-      case 2: r = 100; g = 100; b = 0;  break;  // Endpunkt/Bahnhof: gelb
+      case 2: r = 100; g = 100; b = 0;  break;  // Bahnhof: gelb
     }
     strip.setPixelColor(nodes[i].pos, strip.Color(r, g, b));
   }
