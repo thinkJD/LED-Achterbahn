@@ -432,7 +432,7 @@ void loop() {
           currentNode.type = 0;  // Startpunkt
           nodes[nodeCount++] = currentNode;
           currentNode      = {};
-          currentLED       = 0;
+          currentLED       = nodes[nodeCount - 1].pos;
           uiState          = ST_NODE_POS;
         } else {
           menuSelection = 1;
@@ -460,7 +460,7 @@ void loop() {
         }
         bool isEnd  = (currentNode.type == 2);
         currentNode = {};
-        currentLED  = 0;
+        currentLED  = nodes[nodeCount - 1].pos;
         uiState     = isEnd ? ST_NODE_END : ST_NODE_POS;
         dirty       = true;
       }
