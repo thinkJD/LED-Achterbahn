@@ -185,8 +185,10 @@ enum CartState { CART_NORMAL, CART_BRAKING, CART_STOPPED, CART_LIFTING };
 CartState cartState           = CART_NORMAL;
 unsigned long stoppedSince    = 0;
 bool          hasBahnhof      = false;
-float         bahnhofTrackPos = 0.0f;
-float         brakeStartPos   = 0.0f;
+float         bahnhofTrackPos = 0.0f;   // Stopp-Position (= letzte Bahnhof-LED)
+float         brakeStartPos   = 0.0f;   // Vorab berechneter Brake-Zone-Anfang
+float         brakeFromPos    = 0.0f;   // Tatsaechliche Pos beim Eintritt in BRAKING
+float         brakeFromVel    = 0.0f;   // vel beim Eintritt in BRAKING
 const float   STATION_WAIT_S  = 3.0f;
 const float   LIFT_VELOCITY   = 1.5f;   // LEDs / sec
 const float   START_VELOCITY  = 0.5f;
@@ -1091,7 +1093,9 @@ void moveLED() {
       pos += vel * dt;
 
       if (hasBahnhof && pos >= brakeStartPos && pos < bahnhofTrackPos) {
-        cartState = CART_BRAKING;
+        cartState    = CART_BRAKING;
+        brakeFromPos = pos;
+        brakeFromVel = vel;
       } else if (pos >= ledCount) {
         pos -= ledCount;
         vel  = START_VELOCITY;
@@ -1100,23 +1104,32 @@ void moveLED() {
     }
 
     case CART_BRAKING: {
-      float dist = bahnhofTrackPos - pos;
-      if (dist <= 0.01f) {
+      // Konstante Verzoegerung: vel(s) = vi * sqrt(1 - s/S) wobei
+      // S = Brake-Distanz und s = bisher gebremste Strecke.
+      // Ergibt sauberen Stop bei vel=0 genau am bahnhofTrackPos.
+      float S = bahnhofTrackPos - brakeFromPos;
+      if (S <= 0.001f) {
         pos          = bahnhofTrackPos;
         vel          = 0.0f;
         cartState    = CART_STOPPED;
         stoppedSince = now;
-      } else {
-        float decel = (vel * vel) / (2.0f * dist);
-        vel -= decel * dt;
-        if (vel < 0.05f) vel = 0.05f;
-        pos += vel * dt;
-        if (pos >= bahnhofTrackPos) {
-          pos          = bahnhofTrackPos;
-          vel          = 0.0f;
-          cartState    = CART_STOPPED;
-          stoppedSince = now;
-        }
+        break;
+      }
+      float progress = (pos - brakeFromPos) / S;
+      if (progress >= 1.0f) {
+        pos          = bahnhofTrackPos;
+        vel          = 0.0f;
+        cartState    = CART_STOPPED;
+        stoppedSince = now;
+        break;
+      }
+      vel  = brakeFromVel * sqrtf(1.0f - progress);
+      pos += vel * dt;
+      if (pos >= bahnhofTrackPos) {
+        pos          = bahnhofTrackPos;
+        vel          = 0.0f;
+        cartState    = CART_STOPPED;
+        stoppedSince = now;
       }
       break;
     }
@@ -1174,13 +1187,15 @@ void moveLED() {
   }
 
   // Bahnhof zuletzt - so bleibt das Gelb auch sichtbar, wenn der Wagen daraufsteht.
+  // bahnhofLed ist die Stop-LED (letzte LED in Fahrtrichtung); Marker verlaeuft
+  // zwei LEDs nach hinten in Anfahrtsrichtung.
   if (hasBahnhof) {
     uint8_t bd     = settings.bahnhofDim;
     uint8_t bdHalf = bd / 2;
     int bahnhofLed = ((int)bahnhofTrackPos + startLedPos) % ledCount;
     strip.setPixelColor(bahnhofLed,                              strip.Color(bd,     bd,     0));
     strip.setPixelColor((bahnhofLed + ledCount - 1) % ledCount,  strip.Color(bdHalf, bdHalf, 0));
-    strip.setPixelColor((bahnhofLed + 1) % ledCount,             strip.Color(bdHalf, bdHalf, 0));
+    strip.setPixelColor((bahnhofLed + ledCount - 2) % ledCount,  strip.Color(bdHalf, bdHalf, 0));
   }
 
   strip.setBrightness(settings.brightness);
