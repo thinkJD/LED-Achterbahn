@@ -44,11 +44,15 @@ int      settingsRow   = 0;     // 0=brightness, 1=carts, 2=speed
 bool     dirty         = true;
 
 struct Settings {
-  uint8_t brightness;   // 5..255
+  uint8_t brightness;   // 5..255    Hardware-Master (setBrightness)
   uint8_t cartCount;    // 1..10
   float   speedMul;     // 0.25..3.0
+  uint8_t trackDim;     // 0..255    Blau-Kanal der Strecke
+  uint8_t bahnhofDim;   // 0..255    Gelb am Bahnhof (Center)
+  uint8_t trainDim;     // 0..255    Weiss am Wagen
+  float   dropKick;     // 0.5..10.0 Startgeschwindigkeit am Drop
 };
-Settings settings = { 80, 1, 1.0f };
+Settings settings = { 80, 1, 1.0f, 13, 30, 255, 0.5f };
 
 
 /////////////////////////////////////////////////////
@@ -307,7 +311,7 @@ void loop() {
       int dV = popDeltaV();
       int dH = popDeltaH();
       if (dV) {
-        settingsRow = constrain(settingsRow + dV, 0, 2);
+        settingsRow = constrain(settingsRow + dV, 0, 6);
         dirty = true;
       }
       if (dH) {
@@ -324,6 +328,22 @@ void loop() {
           case 2:
             settings.speedMul =
               constrain(settings.speedMul + dH * 0.1f, 0.25f, 3.0f);
+            break;
+          case 3:
+            settings.trackDim =
+              constrain((int)settings.trackDim + dH * 5, 0, 255);
+            break;
+          case 4:
+            settings.bahnhofDim =
+              constrain((int)settings.bahnhofDim + dH * 5, 0, 255);
+            break;
+          case 5:
+            settings.trainDim =
+              constrain((int)settings.trainDim + dH * 5, 0, 255);
+            break;
+          case 6:
+            settings.dropKick =
+              constrain(settings.dropKick + dH * 0.5f, 0.5f, 10.0f);
             break;
         }
         dirty = true;
@@ -572,24 +592,27 @@ void drawSettings() {
   d.fillScreen(TFT_BLACK);
   d.setTextSize(2);
   d.setTextColor(TFT_WHITE);
-  d.setCursor(0, 0);
-  d.println("EINSTELLUNGEN");
 
-  d.setCursor(0, 30);
-  d.print(settingsRow == 0 ? "> Hell:  " : "  Hell:  ");
-  d.println(settings.brightness);
+  auto row = [&](int idx, int y, const char* label, int value) {
+    d.setCursor(0, y);
+    d.print(settingsRow == idx ? "> " : "  ");
+    d.print(label);
+    d.println(value);
+  };
+  auto rowF = [&](int idx, int y, const char* label, float value) {
+    d.setCursor(0, y);
+    d.print(settingsRow == idx ? "> " : "  ");
+    d.print(label);
+    d.println(value, 1);
+  };
 
-  d.setCursor(0, 60);
-  d.print(settingsRow == 1 ? "> Wagen: " : "  Wagen: ");
-  d.println(settings.cartCount);
-
-  d.setCursor(0, 90);
-  d.print(settingsRow == 2 ? "> Speed: " : "  Speed: ");
-  d.println(settings.speedMul, 1);
-
-  d.setTextSize(1);
-  d.setCursor(0, 122);
-  d.print(";/. = Zeile  ,// = Wert  ENTER = OK");
+  row (0,   0, "Hell:    ", settings.brightness);
+  row (1,  18, "Wagen:   ", settings.cartCount);
+  rowF(2,  36, "Speed:   ", settings.speedMul);
+  row (3,  54, "Track:   ", settings.trackDim);
+  row (4,  72, "Bahnhof: ", settings.bahnhofDim);
+  row (5,  90, "Zug:     ", settings.trainDim);
+  rowF(6, 108, "Drop:    ", settings.dropKick);
 }
 
 void drawSetupWarning() {
@@ -911,7 +934,14 @@ void saveSettings() {
     Serial.println("Fehler: Settings konnten nicht geoeffnet werden!");
     return;
   }
-  f.write((uint8_t*)&settings, sizeof(Settings));
+  f.write((const uint8_t*)"SET2", 4);
+  f.write(&settings.brightness, 1);
+  f.write(&settings.cartCount,  1);
+  f.write((uint8_t*)&settings.speedMul,  sizeof(float));
+  f.write(&settings.trackDim,   1);
+  f.write(&settings.bahnhofDim, 1);
+  f.write(&settings.trainDim,   1);
+  f.write((uint8_t*)&settings.dropKick,  sizeof(float));
   f.close();
   Serial.println("Einstellungen gespeichert.");
 }
@@ -920,14 +950,41 @@ bool loadSettings() {
   if (!LittleFS.exists(SETTINGS_FILE)) return false;
   File f = LittleFS.open(SETTINGS_FILE, "r");
   if (!f) return false;
-  if (f.size() < sizeof(Settings)) { f.close(); return false; }
-  f.read((uint8_t*)&settings, sizeof(Settings));
+
+  size_t sz = f.size();
+  if (sz < 4) { f.close(); return false; }
+
+  char magic[4];
+  f.read((uint8_t*)magic, 4);
+
+  if (memcmp(magic, "SET2", 4) == 0) {
+    f.read(&settings.brightness, 1);
+    f.read(&settings.cartCount,  1);
+    f.read((uint8_t*)&settings.speedMul,  sizeof(float));
+    f.read(&settings.trackDim,   1);
+    f.read(&settings.bahnhofDim, 1);
+    f.read(&settings.trainDim,   1);
+    f.read((uint8_t*)&settings.dropKick,  sizeof(float));
+  } else {
+    // alte Daten (kein Magic) - nur die ersten drei Felder lesen, Rest Default
+    f.seek(0);
+    f.read(&settings.brightness, 1);
+    f.read(&settings.cartCount,  1);
+    f.read((uint8_t*)&settings.speedMul, sizeof(float));
+    settings.trackDim   = 13;
+    settings.bahnhofDim = 30;
+    settings.trainDim   = 255;
+    settings.dropKick   = 0.5f;
+  }
   f.close();
-  if (settings.brightness < 5)   settings.brightness = 5;
-  if (settings.cartCount  < 1)   settings.cartCount  = 1;
-  if (settings.cartCount  > 10)  settings.cartCount  = 10;
-  if (settings.speedMul   < 0.25f) settings.speedMul = 0.25f;
-  if (settings.speedMul   > 3.0f)  settings.speedMul = 3.0f;
+
+  if (settings.brightness < 5)     settings.brightness = 5;
+  if (settings.cartCount  < 1)     settings.cartCount  = 1;
+  if (settings.cartCount  > 10)    settings.cartCount  = 10;
+  if (settings.speedMul   < 0.25f) settings.speedMul   = 0.25f;
+  if (settings.speedMul   > 3.0f)  settings.speedMul   = 3.0f;
+  if (settings.dropKick   < 0.5f)  settings.dropKick   = 0.5f;
+  if (settings.dropKick   > 10.0f) settings.dropKick   = 10.0f;
   return true;
 }
 
@@ -1070,7 +1127,7 @@ void moveLED() {
       pos += LIFT_VELOCITY * dt;
       if (pos >= ledCount) {
         pos -= ledCount;
-        vel       = START_VELOCITY;
+        vel       = settings.dropKick;
         cartState = CART_NORMAL;
       }
       break;
@@ -1079,19 +1136,23 @@ void moveLED() {
 
   if (pos < 0) pos += ledCount;
 
+  uint8_t td = settings.trackDim;
   for (int i = 0; i < ledCount; i++) {
-    strip.setPixelColor(i, strip.Color(0, 0, 13));
+    strip.setPixelColor(i, strip.Color(0, 0, td));
   }
 
-  // Bahnhof als gelbe Bande markieren (drei LEDs)
+  // Bahnhof als gelbe Bande markieren (Center hell, Nachbarn halb)
   if (hasBahnhof) {
+    uint8_t bd     = settings.bahnhofDim;
+    uint8_t bdHalf = bd / 2;
     int bahnhofLed = ((int)bahnhofTrackPos + startLedPos) % ledCount;
-    strip.setPixelColor(bahnhofLed, strip.Color(30, 30, 0));
-    strip.setPixelColor((bahnhofLed + ledCount - 1) % ledCount, strip.Color(15, 15, 0));
-    strip.setPixelColor((bahnhofLed + 1) % ledCount,            strip.Color(15, 15, 0));
+    strip.setPixelColor(bahnhofLed,                              strip.Color(bd,     bd,     0));
+    strip.setPixelColor((bahnhofLed + ledCount - 1) % ledCount,  strip.Color(bdHalf, bdHalf, 0));
+    strip.setPixelColor((bahnhofLed + 1) % ledCount,             strip.Color(bdHalf, bdHalf, 0));
   }
 
   // Fuehrende LED mit Crossfade
+  uint8_t trn   = settings.trainDim;
   int   ledPos  = ((int)pos + startLedPos) % ledCount;
   float frac    = pos - (int)pos;
   int   nextLed = (ledPos + 1) % ledCount;
@@ -1099,18 +1160,20 @@ void moveLED() {
   float wCurr = (1.0f - frac) * (1.0f - frac);
   float wNext = frac * frac;
   float wSum  = wCurr + wNext;
-  uint8_t bCurr = (uint8_t)(255 * wCurr / wSum);
-  uint8_t bNext = (uint8_t)(255 * wNext / wSum);
+  uint8_t bCurr = (uint8_t)(trn * wCurr / wSum);
+  uint8_t bNext = (uint8_t)(trn * wNext / wSum);
 
-  strip.setPixelColor(ledPos,  strip.Color(bCurr, bCurr, bCurr));
-  strip.setPixelColor(nextLed, strip.Color(bNext, bNext, bNext));
+  if (bCurr > 0) strip.setPixelColor(ledPos,  strip.Color(bCurr, bCurr, bCurr));
+  if (bNext > 0) strip.setPixelColor(nextLed, strip.Color(bNext, bNext, bNext));
 
-  // Nachfolgende Wagen: voll weiss, hinter dem Lead
-  for (int c = 1; c < settings.cartCount; c++) {
-    int trail = ((int)pos - c + startLedPos);
-    while (trail < 0) trail += ledCount;
-    trail %= ledCount;
-    strip.setPixelColor(trail, strip.Color(255, 255, 255));
+  // Nachfolgende Wagen: weiss, hinter dem Lead
+  if (trn > 0) {
+    for (int c = 1; c < settings.cartCount; c++) {
+      int trail = ((int)pos - c + startLedPos);
+      while (trail < 0) trail += ledCount;
+      trail %= ledCount;
+      strip.setPixelColor(trail, strip.Color(trn, trn, trn));
+    }
   }
 
   strip.setBrightness(settings.brightness);
