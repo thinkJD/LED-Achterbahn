@@ -36,6 +36,8 @@ enum UI_STATE {
   ST_NODE_HEIGHT,
   ST_NODE_TYPE,
   ST_NODE_END,
+  ST_EXPORT,
+  ST_IMPORT,
 };
 
 UI_STATE uiState       = ST_MENU;
@@ -53,6 +55,33 @@ struct Settings {
   float   dropKick;     // 0.5..10.0 Startgeschwindigkeit am Drop
 };
 Settings settings = { 80, 1, 1.0f, 13, 30, 255, 0.5f };
+
+// Import/Export-Status (Funktionen siehe weiter unten)
+enum ImportPhase {
+  IMP_IDLE,
+  IMP_WAIT_HEADER,
+  IMP_WAIT_FILE_OR_END,
+  IMP_WAIT_DATA,
+  IMP_SUCCESS,
+  IMP_ERROR,
+};
+struct PendingFile {
+  String   path;
+  uint8_t* data;
+  size_t   size;
+};
+static const size_t IMPORT_MAX_FILE  = 16384;
+static const int    IMPORT_MAX_FILES = 4;
+static const size_t IMPORT_MAX_LINE  = IMPORT_MAX_FILE * 2 + 64;
+
+ImportPhase importPhase        = IMP_IDLE;
+String      importLine;
+String      importStatus;
+String      importFilePath;
+size_t      importFileSize     = 0;
+uint8_t*    importFileBuf      = nullptr;
+PendingFile importPending[IMPORT_MAX_FILES];
+int         importPendingCount = 0;
 
 
 /////////////////////////////////////////////////////
@@ -207,6 +236,11 @@ void drawNodeHeight();
 void drawNodeType();
 void drawRunning();
 void drawSetupLeds();
+void drawExport();
+void drawImport();
+void exportConfig();
+void importReset();
+void importPump();
 
 void calculations();
 void bezierCalculations();
@@ -270,7 +304,7 @@ void loop() {
     case ST_MENU: {
       int delta = popDelta();
       if (delta) {
-        menuSelection = constrain(menuSelection + delta, 0, 2);
+        menuSelection = constrain(menuSelection + delta, 0, 4);
         dirty = true;
       }
       if (enter) {
@@ -287,9 +321,15 @@ void loop() {
           }
         } else if (menuSelection == 1) {
           uiState = ST_SETUP_WARNING;
-        } else {
+        } else if (menuSelection == 2) {
           uiState     = ST_SETTINGS;
           settingsRow = 0;
+        } else if (menuSelection == 3) {
+          exportConfig();
+          uiState = ST_EXPORT;
+        } else {
+          importReset();
+          uiState = ST_IMPORT;
         }
         dirty = true;
       }
@@ -549,6 +589,32 @@ void loop() {
       delay(500);
       ESP.restart();
       break;
+
+    case ST_EXPORT: {
+      if (enter) {
+        uiState       = ST_MENU;
+        menuSelection = 3;
+        dirty         = true;
+      }
+      break;
+    }
+
+    case ST_IMPORT: {
+      importPump();
+      if (importPhase == IMP_SUCCESS) {
+        dirty = true;
+        renderUI();
+        delay(800);
+        ESP.restart();
+      }
+      if (enter) {
+        importReset();
+        uiState       = ST_MENU;
+        menuSelection = 4;
+        dirty         = true;
+      }
+      break;
+    }
   }
 
   if (dirty) {
@@ -574,6 +640,8 @@ void renderUI() {
     case ST_NODE_HEIGHT:   drawNodeHeight();  break;
     case ST_NODE_TYPE:     drawNodeType();    break;
     case ST_NODE_END:                         break;
+    case ST_EXPORT:        drawExport();      break;
+    case ST_IMPORT:        drawImport();      break;
   }
 }
 
@@ -582,12 +650,11 @@ void drawMainMenu() {
   d.fillScreen(TFT_BLACK);
   d.setTextSize(2);
   d.setTextColor(TFT_WHITE);
-  d.setCursor(0, 15);
-  d.println(menuSelection == 0 ? "> ABSPIELEN"     : "  ABSPIELEN");
-  d.setCursor(0, 55);
-  d.println(menuSelection == 1 ? "> KONFIGURIEREN" : "  KONFIGURIEREN");
-  d.setCursor(0, 95);
-  d.println(menuSelection == 2 ? "> EINSTELLUNGEN" : "  EINSTELLUNGEN");
+  d.setCursor(0,   5); d.println(menuSelection == 0 ? "> ABSPIELEN"     : "  ABSPIELEN");
+  d.setCursor(0,  30); d.println(menuSelection == 1 ? "> KONFIGURIEREN" : "  KONFIGURIEREN");
+  d.setCursor(0,  55); d.println(menuSelection == 2 ? "> EINSTELLUNGEN" : "  EINSTELLUNGEN");
+  d.setCursor(0,  80); d.println(menuSelection == 3 ? "> EXPORTIEREN"   : "  EXPORTIEREN");
+  d.setCursor(0, 105); d.println(menuSelection == 4 ? "> IMPORTIEREN"   : "  IMPORTIEREN");
 }
 
 void drawSettings() {
@@ -712,6 +779,35 @@ void drawRunning() {
   d.println("Anschnallen bitte!");
   d.println("Die naechste Runde");
   d.println("geht los-os-os-s.");
+}
+
+void drawExport() {
+  auto& d = M5Cardputer.Display;
+  d.fillScreen(TFT_BLACK);
+  d.setTextSize(2);
+  d.setTextColor(TFT_WHITE);
+  d.setCursor(0, 10);
+  d.println("Export an Serial");
+  d.println("gesendet.");
+  d.setCursor(0, 110);
+  d.println("ENTER = zurueck");
+}
+
+void drawImport() {
+  auto& d = M5Cardputer.Display;
+  d.fillScreen(TFT_BLACK);
+  d.setTextSize(2);
+  d.setTextColor(TFT_WHITE);
+  d.setCursor(0, 10);
+  d.println("Import (Serial)");
+  d.setCursor(0, 50);
+  d.setTextColor(importPhase == IMP_ERROR ? TFT_RED
+                : importPhase == IMP_SUCCESS ? TFT_GREEN
+                : TFT_WHITE);
+  d.println(importStatus);
+  d.setTextColor(TFT_WHITE);
+  d.setCursor(0, 110);
+  d.println("ENTER = abbrechen");
 }
 
 void drawSetupLeds() {
@@ -1040,6 +1136,179 @@ bool loadPlayData() {
   Serial.print(startLedPos);  Serial.print(", ");
   Serial.println(hasBahnhof ? "mit Bahnhof" : "ohne Bahnhof");
   return true;
+}
+
+
+///////////////////////////////////////////
+// S E R I A L   E X P O R T   /   I M P O R T
+///////////////////////////////////////////
+//
+// Wire-Protokoll (zeilenbasiert, hex-codiert):
+//   ### LED-ACHTERBAHN EXPORT v1       (oder IMPORT v1 fuer Upload)
+//   FILE /ledcfg.bin <size>
+//   <2*size hex digits>
+//   FILE /settings.bin <size>
+//   <2*size hex digits>
+//   ### END
+//
+// Begleitendes Tool: Code/tools/config_tool.py (download / upload).
+
+static int hexVal(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+static bool importAcceptablePath(const String& p) {
+  return p == LEDCFG_FILE || p == SETTINGS_FILE;
+}
+
+void importReset() {
+  importPhase = IMP_WAIT_HEADER;
+  importLine  = "";
+  if (importFileBuf) { delete[] importFileBuf; importFileBuf = nullptr; }
+  importFileSize = 0;
+  importFilePath = "";
+  for (int i = 0; i < importPendingCount; i++) {
+    if (importPending[i].data) delete[] importPending[i].data;
+    importPending[i] = {};
+  }
+  importPendingCount = 0;
+  importStatus = "Warte auf Daten...";
+  while (Serial.available()) Serial.read();
+}
+
+static void importFail(const char* msg) {
+  importPhase  = IMP_ERROR;
+  importStatus = msg;
+  if (importFileBuf) { delete[] importFileBuf; importFileBuf = nullptr; }
+  Serial.print("# IMPORT FEHLER: ");
+  Serial.println(msg);
+}
+
+static void importCommit() {
+  for (int i = 0; i < importPendingCount; i++) {
+    File f = LittleFS.open(importPending[i].path, "w");
+    if (!f) { importFail("Schreibfehler"); return; }
+    f.write(importPending[i].data, importPending[i].size);
+    f.close();
+    Serial.print("# Geschrieben: ");
+    Serial.print(importPending[i].path);
+    Serial.print(" (");
+    Serial.print(importPending[i].size);
+    Serial.println(" Bytes)");
+  }
+  importPhase  = IMP_SUCCESS;
+  importStatus = "OK. Neustart...";
+}
+
+static void importProcessLine(const String& l) {
+  switch (importPhase) {
+    case IMP_WAIT_HEADER:
+      if (l == "### LED-ACHTERBAHN IMPORT v1" ||
+          l == "### LED-ACHTERBAHN EXPORT v1") {
+        importPhase  = IMP_WAIT_FILE_OR_END;
+        importStatus = "Header OK";
+      }
+      break;
+
+    case IMP_WAIT_FILE_OR_END:
+      if (l == "### END") {
+        importCommit();
+      } else if (l.startsWith("FILE ")) {
+        int sp = l.lastIndexOf(' ');
+        if (sp <= 4) { importFail("FILE Syntax"); return; }
+        String path = l.substring(5, sp);
+        long   size = l.substring(sp + 1).toInt();
+        if (!importAcceptablePath(path)) { importFail("Pfad nicht erlaubt"); return; }
+        if (size <= 0 || (size_t)size > IMPORT_MAX_FILE) { importFail("Groesse ungueltig"); return; }
+        if (importPendingCount >= IMPORT_MAX_FILES) { importFail("Zu viele Files"); return; }
+        importFilePath = path;
+        importFileSize = (size_t)size;
+        importFileBuf  = new uint8_t[importFileSize];
+        importPhase    = IMP_WAIT_DATA;
+        importStatus   = String("Lese ") + path;
+      } else if (l.length() > 0 && !l.startsWith("#")) {
+        importFail("Unerwartete Zeile");
+      }
+      break;
+
+    case IMP_WAIT_DATA: {
+      if (l.length() < importFileSize * 2) { importFail("Hex zu kurz"); return; }
+      for (size_t i = 0; i < importFileSize; i++) {
+        int hi = hexVal(l[i * 2]);
+        int lo = hexVal(l[i * 2 + 1]);
+        if (hi < 0 || lo < 0) { importFail("Hex ungueltig"); return; }
+        importFileBuf[i] = (uint8_t)((hi << 4) | lo);
+      }
+      importPending[importPendingCount].path = importFilePath;
+      importPending[importPendingCount].data = importFileBuf;
+      importPending[importPendingCount].size = importFileSize;
+      importPendingCount++;
+      importFileBuf = nullptr;
+      importPhase   = IMP_WAIT_FILE_OR_END;
+      break;
+    }
+
+    default:
+      break;
+  }
+}
+
+void importPump() {
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      String l = importLine;
+      importLine = "";
+      ImportPhase prev = importPhase;
+      importProcessLine(l);
+      if (importPhase != prev) dirty = true;
+      if (importPhase == IMP_SUCCESS || importPhase == IMP_ERROR) return;
+    } else {
+      importLine += c;
+      if (importLine.length() > IMPORT_MAX_LINE) {
+        importFail("Zeile zu lang");
+        importLine = "";
+        return;
+      }
+    }
+  }
+}
+
+static void serialDumpHexFile(const char* path) {
+  if (!LittleFS.exists(path)) {
+    Serial.print("# fehlt: "); Serial.println(path);
+    return;
+  }
+  File f = LittleFS.open(path, "r");
+  if (!f) {
+    Serial.print("# open-fehler: "); Serial.println(path);
+    return;
+  }
+  size_t sz = f.size();
+  Serial.print("FILE ");
+  Serial.print(path);
+  Serial.print(' ');
+  Serial.println(sz);
+  static const char HEX[] = "0123456789ABCDEF";
+  while (f.available()) {
+    uint8_t b = (uint8_t)f.read();
+    Serial.write(HEX[(b >> 4) & 0x0F]);
+    Serial.write(HEX[b & 0x0F]);
+  }
+  Serial.println();
+  f.close();
+}
+
+void exportConfig() {
+  Serial.println();
+  Serial.println("### LED-ACHTERBAHN EXPORT v1");
+  serialDumpHexFile(LEDCFG_FILE);
+  serialDumpHexFile(SETTINGS_FILE);
+  Serial.println("### END");
 }
 
 
